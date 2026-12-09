@@ -7,7 +7,7 @@ class LocalLLM:
         self.model = model
         self.url = "http://localhost:11434/api/chat"
 
-    def generate(self, prompt: str) -> str:
+    def generate(self, prompt: str, temperature: float | None = None) -> str:
 
         payload = {
             "model": self.model,
@@ -19,6 +19,13 @@ class LocalLLM:
             ],
             "stream": False
         }
+
+        # "options.temperature" controlla quanto il modello campiona in modo
+        # casuale tra le parole plausibili: 0 = quasi deterministico (sempre
+        # la scelta più probabile), valori più alti = più variabilità.
+        # Se non specificato, usiamo il default di Ollama (~0.8).
+        if temperature is not None:
+            payload["options"] = {"temperature": temperature}
 
         response = requests.post(
             self.url,

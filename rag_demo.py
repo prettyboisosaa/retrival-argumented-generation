@@ -6,14 +6,25 @@ from rag_core import ask
 # presenti nei chunk reali (es. "−"): forziamo l'output in UTF-8.
 sys.stdout.reconfigure(encoding="utf-8")
 
-query = input(">>> ")
+history: list[tuple[str, str]] = []
 
-result = ask(query)
+print("Fai una domanda sul Gestionale Anitia (scrivi 'exit' per uscire).\n")
 
-for source in result["sources"]:
-    print(f"Distanza: {source['distance']:.4f}")
-    print(f"Documento: {source['document']}")
-    print("-" * 60)
+while True:
+    query = input(">>> ")
 
-print("\nRISPOSTA:")
-print(result["answer"])
+    if query.strip().lower() in ("exit", "quit"):
+        break
+
+    result = ask(query, history=history)
+
+    for source in result["sources"]:
+        print(f"Distanza: {source['distance']:.4f}")
+        print(f"Documento: {source['document']}")
+        print("-" * 60)
+
+    print("\nRISPOSTA:")
+    print(result["answer"])
+    print()
+    history.append(("utente", query))
+    history.append(("assistente", result["answer"]))
