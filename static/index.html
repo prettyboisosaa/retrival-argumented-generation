@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<title>RAG - Gestionale Anitia</title>
+</head>
+<body>
+  <h1>Chiedi al Gestionale Anitia</h1>
+  <input id="question" type="text" size="60" placeholder="Scrivi una domanda...">
+  <button id="send">Invia</button>
+  <pre id="answer"></pre>
+
+  <script>
+    document.getElementById("send").addEventListener("click", async () => {
+      const question = document.getElementById("question").value;
+      const answerBox = document.getElementById("answer");
+      answerBox.textContent = "...";
+
+      const response = await fetch("/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question }),
+      });
+
+      const data = await response.json();
+      answerBox.textContent = data.answer;
+    });
+  </script>
+</body>
+</html>
