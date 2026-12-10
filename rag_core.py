@@ -11,7 +11,7 @@ import chromadb
 _model = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
 _chroma_client = chromadb.PersistentClient(path="./chroma_db")
 _collection = _chroma_client.get_collection(name="gestionale_anitia_kb")
-_llm = LocalLLM(model="qwen2.5:3b")
+_llm = LocalLLM(model="qwen3.5:4b")
 
 DISTANCE_THRESHOLD = 0.90
 

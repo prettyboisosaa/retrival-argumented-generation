@@ -17,7 +17,8 @@ class LocalLLM:
                     "content": prompt
                 }
             ],
-            "stream": False
+            "stream": False,
+            "think": False
         }
 
         # "options.temperature" controlla quanto il modello campiona in modo
@@ -42,7 +43,7 @@ class LocalLLM:
 
 if __name__ == "__main__":
 
-    llm = LocalLLM(model="qwen2.5:3b")
+    llm = LocalLLM(model="qwen3.5:4b")
 
     question = "Explain what Retrieval Augmented Generation is."
 

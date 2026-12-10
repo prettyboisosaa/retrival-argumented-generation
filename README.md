@@ -37,7 +37,7 @@ KNOWLEDGE-BASE-RAG.md
         │                 └── rewrite_query(): riformula domande di
         │                     follow-up ambigue usando la cronologia
         ▼
-   LocalLLM (main.py)  ──  Ollama locale (qwen2.5:3b)
+   LocalLLM (main.py)  ──  Ollama locale (qwen3.5:4b)
         │
         ├── rag_demo.py     → chat da riga di comando, con memoria
         └── app.py (FastAPI) → API HTTP
@@ -70,7 +70,7 @@ il modello di embedding in cache.
 - Python 3.14
 - Node.js 20+ e npm (per il frontend)
 - Su Windows: **Microsoft Visual C++ Redistributable 2015-2022 (x64)**, versione recente — necessario perché `torch` richiede `VCRUNTIME140_THREADS.dll`. Se manca, l'import di `torch`/`sentence_transformers` fallisce con `OSError: [WinError 126] ... shm.dll`. Si scarica da `https://aka.ms/vs/17/release/vc_redist.x64.exe`.
-- [Ollama](https://ollama.com) installato e in esecuzione in locale, con il modello `qwen2.5:3b` già scaricato (`ollama pull qwen2.5:3b`).
+- [Ollama](https://ollama.com) installato e in esecuzione in locale, con il modello `qwen3.5:4b` già scaricato (`ollama pull qwen3.5:4b`).
 
 ## Setup
 

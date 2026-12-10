@@ -37,7 +37,7 @@ export function Sidebar({ open, onClose, chunkCount }: Props) {
         </p>
 
         <div className="mt-auto pt-10 text-xs text-muted">
-          <p>Modello: qwen2.5:3b</p>
+          <p>Modello: qwen3.5:4b</p>
           <p>via Ollama, in locale</p>
         </div>
       </aside>
