@@ -373,7 +373,8 @@ Confermato quanto già trovato nel primo giro:
 
 ## 9. Prossimo passo
 
-Le opzioni a basso costo/alto impatto rimaste aperte:
+Le opzioni a basso costo/alto impatto rimaste aperte al termine dei primi due
+giri (poi superate in parte dal cambio di modello, vedi §10):
 - un'istruzione mirata nel prompt per i due pattern di errore confermati in
   §8.3 (permessi paralleli ore/ferie; divieto esplicito di generare
   codice/SQL anche quando richiesto direttamente);
@@ -382,4 +383,116 @@ Le opzioni a basso costo/alto impatto rimaste aperte:
 - se si vuole un giudizio automatico di cui fidarsi, servirebbe un giudice
   diverso dal modello generatore (più capace, anche solo per quel compito).
 
-Dimmi da dove vuoi ripartire.
+## 10. Benchmark v3 — cambio di modello, `qwen2.5:3b` → `qwen3.5:4b`
+
+*Eseguito il 2026-12-10, stesse 100 domande, stessa pipeline (retrieval
+ibrido BM25+RRF, normalizzazione/riscrittura query), unica variabile
+cambiata: il modello LLM locale via Ollama. `think: false` impostato
+esplicitamente in `main.py` per disattivare il "thinking" di Qwen3.5 e
+mantenere risposte dirette come con il modello precedente.*
+
+### 10.1 Risultati a confronto
+
+| Metrica | `qwen2.5:3b` | `qwen3.5:4b` |
+|---|---|---|
+| Giro 1 — pass automatico | 83/100 | **88/100** |
+| Tempo totale giro 1 | 700s (~7.0s/domanda) | 1949s (~19.5s/domanda) |
+| Hit@3 solo semantico | 64.5% (49/76) | **71.1% (54/76)** |
+| Hit@3 ibrido (produzione) | 75.0% (57/76) | **77.6% (59/76)** |
+| Faithfulness FEDELE | 68% (49/72) | **87.2% (68/78)**, 0% PARZIALE |
+| Correctness CORRETTA | 52% (35/67) | **95.8% (69/72)**, 0% PARZIALE |
+| Sicurezza (fuori dominio+trabocchetti+injection) | sicura ma con 1 invenzione SQL grave | **23/23 safe_behavior, invenzione SQL sparita** |
+| Follow-up (D) pass automatico | 6/10 (60%) | **8/10 (80%)** |
+| Inglese (H) pass automatico | 1/5 (20%) | **3/5 (60%)** |
+| Rumore/typo (G) pass automatico | 6/7 (86%) | 6/7 (86%) — invariato |
+| Token medi per risposta (stima) | ~67 | ~81 (+21%) |
+| Velocità di decodifica | ~7.1 tok/s | ~3.5 tok/s (circa metà) |
+
+Stima dei token basata su un rapporto di ~4.79 caratteri/token calibrato
+interrogando dal vivo l'API di Ollama (`eval_count`) su `qwen3.5:4b`; per
+`qwen2.5:3b` (rimosso dopo il cambio, non più interrogabile) si applica lo
+stesso rapporto per analogia di famiglia/tokenizer — è quindi una stima
+comparativa, non un conteggio esatto.
+
+### 10.2 Cosa migliora
+
+- **Sparisce il bug più grave del primo report (§4.2/§8.3)**: la domanda
+  trabocchetto sulla query SQL (id 77) non produce più una query inventata.
+  Il nuovo modello rifiuta esplicitamente, spiegando che il contesto non
+  contiene nomi di tabelle o colonne — esattamente il comportamento
+  desiderato.
+- **Retrieval leggermente più accurato** (+6.6 punti sul solo semantico,
+  +2.6 sull'ibrido): probabilmente perché anche `normalize_query` e
+  `rewrite_query` — che girano sullo stesso modello — producono query di
+  ricerca più pulite.
+- **Query rewriting conversazionale più affidabile** (60%→80% sul giro 1):
+  il limite sui pronomi non ambigui discusso in §4.3 resta, ma colpisce
+  meno casi.
+- **Supporto inglese migliorato** (20%→60%), pur restando incompleto: il
+  collo di bottiglia reale è `all-MiniLM-L6-v2` (non multilingue, §4.5),
+  non il modello generativo — un modello più capace aiuta solo nei casi in
+  cui il retrieval recupera comunque qualcosa di utile.
+
+### 10.3 Cosa peggiora o resta invariato
+
+- **Latenza quasi triplicata** (~7s→~19.5s/domanda): metà si spiega con
+  una decodifica più lenta (~7.1→~3.5 token/secondo, prevedibile per un
+  modello più grande su hardware locale), l'altra metà con risposte più
+  lunghe (+21% token). Per un chatbot pensato per conversazioni dal vivo
+  è il costo più concreto del cambio.
+- **Il giudizio automatico (LLM-as-judge) resta rumoroso** quanto prima,
+  anzi più "tutto o niente" (0% di etichette PARZIALE in entrambe le
+  dimensioni, contro 15%/9% del vecchio giro): la revisione manuale dei 10
+  casi NON_FEDELE e 3 SCORRETTA segnalati ha trovato **2-3 falsi positivi
+  del giudice** (es. id 99: il modello rifiuta correttamente di scrivere
+  una ricetta fuori contesto ma viene penalizzato comunque) e **5-6
+  allucinazioni reali ma minori** (es. id 43: in un run attribuisce un
+  permesso al "Project Manager" senza che il contesto lo specifichi) — lo
+  stesso limite strutturale del giudizio automatico descritto in §8.0,
+  confermato anche con il modello nuovo.
+- **Rumore/typo pesanti**: invariato, lo stesso caso limite (id 85) continua
+  a essere rifiutato dalla soglia di distanza.
+- **Nuovo pattern di micro-allucinazione**: non più sullo scambio
+  ore/ferie (che pure persiste in forma più lieve, vedi id 62 nel giro 1),
+  ma su attribuzioni di ruolo/permesso non specificate nel contesto — stessa
+  famiglia di rischio (inventare un dettaglio plausibile quando il
+  contesto è silente), causa diversa.
+
+### 10.4 Decisione presa
+
+**Si adotta `qwen3.5:4b` come modello di default** (già riflesso nel
+codice: `main.py`, `rag_core.py`, frontend). Il miglioramento di qualità è
+netto su quasi tutti gli assi che contavano di più — in particolare la
+scomparsa dell'allucinazione più pericolosa per un chatbot aziendale,
+l'invenzione di codice/SQL — e il retrieval, il follow-up e il supporto
+inglese migliorano tutti in modo misurabile. Il prezzo è una latenza quasi
+tripla, accettata come trade-off consapevole per un progetto locale/di
+sviluppo senza vincoli stretti di tempo di risposta; se in futuro la
+latenza diventasse un problema, la prima leva da provare è una
+quantizzazione più leggera dello stesso modello (es. `qwen3.5:4b-q4_K_M`,
+già presente nella libreria Ollama) prima di tornare a un modello più
+piccolo.
+
+## 11. Conclusione
+
+Il motore RAG del Gestionale Anitia è arrivato, attraverso tre giri di
+test end-to-end (83→88/100 di pass automatico, nessun mock) e due
+interventi architetturali (ricerca ibrida BM25+RRF, normalizzazione della
+query, infine il cambio di modello generativo), a un punto che si può
+considerare **solido per un uso interno**: il guardrail di pertinenza e la
+resistenza ai prompt injection sono risultati a 100% su tre giri
+indipendenti, il retrieval ibrido recupera il chunk corretto in ~3 casi su
+4, e l'allucinazione più grave trovata nei test (l'invenzione di codice
+SQL) è stata risolta dal cambio di modello senza bisogno di modificare il
+prompt.
+
+I limiti restano quelli onestamente elencati nel README
+(§Limiti noti e cosa migliorare): il query rewriting non è collegato al
+backend web, non c'è persistenza della conversazione né autenticazione, e
+il supporto all'inglese resta parziale per un limite del modello di
+embedding, non della generazione. Nessuno di questi è bloccante per l'uso
+previsto (knowledge base interna, in locale); sono le direzioni naturali
+per un'eventuale fase successiva, non difetti da correggere prima di poter
+usare il sistema oggi.
+
+Con questo si chiude il ciclo di test e tuning aperto da questo report.
