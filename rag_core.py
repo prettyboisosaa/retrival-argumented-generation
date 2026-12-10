@@ -1,4 +1,7 @@
+import re
+
 from sentence_transformers import SentenceTransformer
+from rank_bm25 import BM25Okapi
 from main import LocalLLM
 import chromadb
 
@@ -12,9 +15,66 @@ _llm = LocalLLM(model="qwen2.5:3b")
 
 DISTANCE_THRESHOLD = 0.90
 
+# Quante candidate recupera ciascun motore (semantico e BM25) prima della
+# fusione: più del numero di chunk che poi passiamo all'LLM, per dare alla
+# fusione materiale su cui lavorare.
+CANDIDATE_POOL_SIZE = 15
+
+# Costante standard di Reciprocal Rank Fusion: attenua il peso delle
+# posizioni basse senza bisogno di normalizzare punteggi di scale diverse
+# (distanza coseno vs punteggio BM25).
+RRF_K = 60
+
+_TOKEN_RE = re.compile(r"\w+", re.UNICODE)
+
+
+def _tokenize(text: str) -> list[str]:
+    return _TOKEN_RE.findall(text.lower())
+
+
+# Indice BM25 lessicale, costruito in memoria all'avvio leggendo i chunk già
+# presenti in ChromaDB: così resta sempre sincronizzato con la collection,
+# senza bisogno di un secondo file da aggiornare a ogni ingestion.
+_all_chunks = _collection.get()
+_bm25_ids: list[str] = _all_chunks["ids"]
+_doc_by_id: dict[str, str] = dict(zip(_all_chunks["ids"], _all_chunks["documents"]))
+_bm25 = BM25Okapi([_tokenize(doc) for doc in _all_chunks["documents"]])
+
 
 def chunk_count() -> int:
     return _collection.count()
+
+
+def _reciprocal_rank_fusion(ranked_id_lists: list[list[str]]) -> dict[str, float]:
+    fused_scores: dict[str, float] = {}
+    for ranked_ids in ranked_id_lists:
+        for rank, doc_id in enumerate(ranked_ids):
+            fused_scores[doc_id] = fused_scores.get(doc_id, 0.0) + 1.0 / (RRF_K + rank + 1)
+    return fused_scores
+
+
+def _hybrid_search(search_query: str, n_results: int) -> tuple[list[str], dict[str, float], dict[str, float]]:
+    """Ricerca ibrida: unisce ranking semantico (embedding) e lessicale (BM25)
+    con Reciprocal Rank Fusion, e restituisce gli id dei migliori n_results
+    chunk insieme ai punteggi grezzi di entrambi i motori (per diagnostica/
+    soglia)."""
+    query_embedding = _model.encode(search_query, normalize_embeddings=True)
+
+    semantic_results = _collection.query(
+        query_embeddings=[query_embedding.tolist()],
+        n_results=min(CANDIDATE_POOL_SIZE, chunk_count()),
+    )
+    semantic_ids = semantic_results["ids"][0]
+    distance_by_id = dict(zip(semantic_ids, semantic_results["distances"][0]))
+
+    bm25_scores = _bm25.get_scores(_tokenize(search_query))
+    bm25_score_by_id = dict(zip(_bm25_ids, bm25_scores))
+    bm25_ranked_ids = sorted(_bm25_ids, key=bm25_score_by_id.get, reverse=True)[:CANDIDATE_POOL_SIZE]
+
+    fused_scores = _reciprocal_rank_fusion([semantic_ids, bm25_ranked_ids])
+    top_ids = sorted(fused_scores, key=fused_scores.get, reverse=True)[:n_results]
+
+    return top_ids, distance_by_id, bm25_score_by_id
 
 
 def rewrite_query(query: str, history: list[tuple[str, str]]) -> str:
@@ -53,23 +113,20 @@ def ask(query: str, history: list[tuple[str, str]] | None = None, n_results: int
     else:
         search_query = rewrite_query(query, history)
 
-    query_embedding = _model.encode(search_query, normalize_embeddings=True)
+    top_ids, distance_by_id, bm25_score_by_id = _hybrid_search(search_query, n_results)
 
-    results = _collection.query(
-        query_embeddings=[query_embedding.tolist()],
-        n_results=n_results,
-    )
-
-    documents = results["documents"][0]
-    distances = results["distances"][0]
-
-    if distances[0] > DISTANCE_THRESHOLD:
+    # La soglia di "non abbastanza contesto" resta ancorata alla distanza
+    # semantica pura del miglior candidato: se anche l'embedding più vicino
+    # è lontano, il BM25 da solo (puro match lessicale) non basta a fidarsi
+    # del contesto recuperato.
+    best_distance = min(distance_by_id.values(), default=1.0)
+    if best_distance > DISTANCE_THRESHOLD:
         return {
             "answer": "Non ho abbastanza contesto per rispondere a questa domanda.",
             "sources": [],
         }
 
-    context = "\n".join(documents)
+    context = "\n".join(_doc_by_id[doc_id] for doc_id in top_ids)
 
     prompt = f"""Rispondi alla domanda usando SOLO le informazioni nel contesto qui sotto.
 Se il contesto non contiene la risposta, dillo esplicitamente invece di inventare.
@@ -83,8 +140,12 @@ Domanda: {search_query}
     answer = _llm.generate(prompt)
 
     sources = [
-        {"document": doc, "distance": dist}
-        for doc, dist in zip(documents, distances)
+        {
+            "document": _doc_by_id[doc_id],
+            "distance": distance_by_id.get(doc_id),
+            "bm25_score": bm25_score_by_id.get(doc_id),
+        }
+        for doc_id in top_ids
     ]
 
     return {"answer": answer, "sources": sources}
