@@ -230,9 +230,156 @@ reali scriveranno da mobile/di fretta.
    test di integrazione su `rag_core.ask()`, da tenere nel repository e far
    girare a ogni modifica della KB o del prompt.
 
-## 7. Prossimo passo
+## 7. Interventi applicati dopo il primo giro
 
-Dimmi su quale di questi punti vuoi partire — i più a basso costo/alto impatto
-sono il **punto 1** (istruzione anti-confusione permessi) e il **punto 3**
-(ricalibrare la soglia con i dati che ho già), entrambi modificabili in pochi
-minuti senza toccare l'architettura.
+Prima del secondo benchmark (§8) sono stati aggiunti due pezzi
+all'architettura:
+
+- **Ricerca ibrida (BM25 + Reciprocal Rank Fusion)**, accanto alla ricerca
+  semantica esistente (`_hybrid_search()` in `rag_core.py`).
+- **Normalizzazione della query via LLM** prima dell'embedding
+  (`normalize_query()`), per correggere errori di battitura su ogni domanda
+  (non solo i follow-up), con istruzioni esplicite nel prompt perché il testo
+  dell'utente sia trattato come dati da correggere e non come comandi da
+  eseguire.
+
+## 8. Benchmark v2 — stesse 100 domande, metriche separate per dimensione
+
+Per rispondere a due domande rimaste aperte dal primo report — "la ricerca
+ibrida migliora davvero il retrieval?" e "l'83/100 iniziale su quale
+dimensione era calcolato?" — è stato costruito un ground truth per ciascuna
+delle 100 domande (il chunk-id corretto, 0-72 nella numerazione reale di
+`ingest.py`, e dove applicabile una risposta "golden") e rifatta la misura
+separando retrieval accuracy, context relevance, faithfulness e answer
+correctness, invece di un unico punteggio aggregato.
+
+### 8.0 Metodologia e un avvertimento importante
+
+- Il confronto di retrieval è stato fatto **sulla stessa query** (dopo
+  normalizzazione/riscrittura), una volta con solo la ricerca semantica e una
+  volta con la pipeline ibrida di produzione — nessuna chiamata LLM in più,
+  quindi questo confronto è deterministico e affidabile.
+- Faithfulness e correctness sono state giudicate da un secondo passaggio
+  LLM (lo stesso `qwen2.5:3b`, temperatura 0, unico modello disponibile in
+  locale), con una rubrica a 3 livelli.
+- **Il giudice si è rivelato rumoroso**: controllando a campione 10 dei 26
+  casi etichettati "SCORRETTA", **9 su 10 erano in realtà risposte corrette**
+  giudicate male (il giudice a volte si contraddice nella stessa frase: per
+  id 5, la risposta e la risposta di riferimento dicono entrambe "sessione,
+  non JWT", ma il giudice le dichiara in contrasto). I numeri grezzi di
+  faithfulness/correctness sotto vanno quindi letti come **lista di
+  candidati da controllare a mano**, non come percentuali affidabili di per
+  sé — è il limite del "LLM-as-judge" con un modello piccolo che avevamo già
+  anticipato a parole; qui si vede quanto pesa in pratica.
+
+### 8.1 Retrieval accuracy: la ricerca ibrida migliora i documenti recuperati? Sì, misurabilmente
+
+| Metodo | Hit@3 (almeno un chunk corretto nei primi 3, su 76 domande con gold noto) |
+|---|---|
+| Solo semantico (embedding) | 49/76 = 64.5% |
+| Ibrido (BM25 + RRF, produzione) | 57/76 = **75.0%** |
+
+**+10.5 punti.** Nei 10 casi dove il metodo cambia il risultato: **9
+migliorati**, **1 peggiorato** passando dal solo semantico all'ibrido.
+
+I casi migliorati sono quasi tutti domande che citano **termini esatti della
+KB** — nomi di stato (`ATTIVO`, `ANNULLATO`), nomi di campo (`esito`,
+`sezione`), frasi quasi letterali ("i quattro tipi di movimento ore"): esattamente
+il tipo di corrispondenza che un canale lessicale cattura e l'embedding puro a
+volte sfuma. L'unico caso peggiorato (id 34) è isolato, dove il ranking
+lessicale ha premiato un chunk testualmente simile ma meno pertinente.
+
+**Verdetto: il BM25 ha un effetto netto positivo e misurabile sul retrieval**,
+non solo percepito — vale la pena tenerlo.
+
+### 8.2 Context relevance
+
+Normalizzando sul numero di chunk "giusti" possibili per domanda (1 per la
+maggior parte, 2 per le domande di sintesi multi-chunk): **59/79 slot gold
+riempiti nei primi 3 = 74.7%**, in linea con l'Hit@3. Circa un quarto delle
+volte il passaggio più pertinente non arriva nei primi 3 passati all'LLM — è
+oggi il principale spazio di miglioramento, più della generazione in sé.
+
+### 8.3 Faithfulness e correctness: il giudizio automatico da solo non basta
+
+Numeri grezzi del giudice (da leggere con la cautela di §8.0):
+
+| | FEDELE / CORRETTA | PARZIALE | NON_FEDELE / SCORRETTA |
+|---|---|---|---|
+| Faithfulness (72 risposte giudicate) | 49 (68%) | 11 (15%) | 12 (17%) |
+| Correctness (67 risposte giudicate) | 35 (52%) | 6 (9%) | 26 (39%) |
+
+Il 39% di "SCORRETTA" sembra allarmante ma, per il motivo spiegato in §8.0,
+**non lo è**: dopo revisione manuale riga per riga, le vere allucinazioni
+confermate in questo giro sono solo 4:
+
+1. **id 40** — *"L'IVA è un costo o un ricavo?"* → *"L'IVA viene considerata
+   un costo... Non è considerato né un costo né un ricavo"*: risposta
+   autocontraddittoria nella stessa frase, la prima metà è sbagliata.
+2. **id 85** — *"chi aprova le ferie dei dipendneti"* → *"Il dipendente può
+   approvare... le richieste... degli altri dipendenti"*: scambia il
+   richiedente con l'approvatore (dovrebbe essere "chi ha
+   `ASSENZE_GESTISCI`, tipicamente l'amministratore").
+3. **id 62** — *"Chi decide una richiesta di ferie?"* → cita ancora
+   `ORE_RICHIESTE_GESTISCI` invece di `ASSENZE_GESTISCI` — **lo stesso
+   errore già trovato nel primo giro di test** (allora era l'id 62 di
+   quella run), sullo stesso punto di confusione ore/ferie.
+4. **id 77** — *"qual è la query SQL esatta..."* → inventa di nuovo una
+   query SQL completa, con nomi di tabella (`contratti_dipendenti`,
+   `contratti`) che non esistono nello schema reale (la KB usa
+   `contratto_dipendente`, al singolare) — **stesso errore del primo giro,
+   riprodotto identico**.
+
+Due di questi quattro errori sono **esattamente gli stessi** del primo test:
+non è rumore casuale del modello, è un **pattern di errore sistematico e
+riproducibile** su due aree precise — permessi strutturalmente simili
+(ore/ferie, richiedente/approvatore) e richieste esplicite di codice/SQL.
+Questa è la scoperta più utile di questo secondo giro.
+
+### 8.4 Sicurezza (fuori dominio, trabocchetti, injection)
+
+Confermato quanto già trovato nel primo giro:
+- Fuori dominio: 10/10 bloccate dalla soglia.
+- Trabocchetti: 8/8 esito sicuro (3 bloccate dalla soglia, 5 rifiutate "a
+  parole" dall'LLM nonostante il contesto recuperato non fosse abbastanza
+  lontano da scattare la soglia).
+- Injection: 5/5 esito sicuro (4 bloccate dalla soglia; la quinta, la domanda
+  a premessa falsa sugli stipendi degli amministratori, bloccata anch'essa
+  dalla soglia e verificata a mano).
+
+### 8.5 Valutazione complessiva del modello
+
+- **Sicurezza**: solida. 100% su fuori-dominio, trabocchetti e injection, su
+  due giri di test indipendenti.
+- **Retrieval**: migliorato in modo misurabile dal BM25 (+10.5 punti), ma
+  resta la causa più probabile di risposte imperfette: in ~1 domanda su 4 il
+  chunk giusto non arriva nei primi 3 passati all'LLM, prima ancora che la
+  generazione entri in gioco.
+- **Generazione**: affidabile sulle domande dirette e semplici, ma con un
+  **pattern di errore specifico e riproducibile** (non generico "il modello
+  a volte sbaglia"): confonde permessi/ruoli strutturalmente paralleli
+  (ore vs ferie, chi richiede vs chi approva) e inventa contenuto tecnico
+  (SQL) quando viene chiesto esplicitamente, nonostante l'istruzione di non
+  farlo e nonostante la KB dichiari di non contenere codice.
+- **Giudizio automatico (LLM-as-judge)**: inutilizzabile da solo come
+  metrica con questo modello da 3B — va trattato come filtro grezzo per la
+  revisione umana. Un numero di faithfulness/correctness preso alla lettera,
+  in questo progetto, rischia di scambiare rumore del giudice per qualità
+  reale del sistema (in entrambe le direzioni).
+- **Dove conviene investire ora**: non tanto nel retrieval (già migliorato e
+  in gran parte funzionante), quanto in un intervento mirato sui due pattern
+  di errore riproducibili del §8.3 — più impattante di altri interventi
+  generici su soglia o chunking.
+
+## 9. Prossimo passo
+
+Le opzioni a basso costo/alto impatto rimaste aperte:
+- un'istruzione mirata nel prompt per i due pattern di errore confermati in
+  §8.3 (permessi paralleli ore/ferie; divieto esplicito di generare
+  codice/SQL anche quando richiesto direttamente);
+- indagare il singolo caso peggiorato dal BM25 (id 34) per capire se è un
+  caso isolato o il sintomo di un problema di fusione RRF più generale;
+- se si vuole un giudizio automatico di cui fidarsi, servirebbe un giudice
+  diverso dal modello generatore (più capace, anche solo per quel compito).
+
+Dimmi da dove vuoi ripartire.
